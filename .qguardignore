@@ -1,0 +1,5 @@
+# The scanner's own rule tables and fixtures name every algorithm it detects.
+src/qguard/scanners
+src/qguard/algorithms.py
+src/qguard/report.py
+tests

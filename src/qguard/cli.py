@@ -1,0 +1,194 @@
+"""Command line interface: ``qguard`` (also installed as ``qguard``)."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from typing import Optional, Sequence
+
+from . import __version__
+from .algorithms import REGISTRY, lookup
+from .models import ScanResult, Severity
+from .report import FORMATS, render
+from .scanner import ScanOptions, scan
+
+_EXT_FORMAT = {".md": "md", ".html": "html", ".htm": "html", ".json": "json",
+               ".sarif": "sarif", ".txt": "text"}
+
+EPILOG = """\
+targets for `qguard scan`:
+  PATH                    source, configs, manifests, keys, certificates, signatures
+  https://host[:port]     live TLS probe (also: tls://host:port, or a bare hostname)
+  ssh://host[:port]       live SSH probe
+  local:                  audit this machine's TLS / SSH / VPN setup
+  jwt:<token>             inspect a JSON Web Token
+
+examples:
+  qguard scan .                                   scan the current project
+  qguard scan . -f md -o quantum-report.md        detailed analysis and recommendations
+  qguard scan . -f sarif -o qguard.sarif --fail-on high    CI gate
+  qguard web example.com                          does the site do post-quantum TLS?
+  qguard ssh my-vps.example.com                   SSH key exchange and host keys
+  qguard host                                     audit the server you are logged in to
+  qguard sig release.tar.gz.asc app.exe app.jar   software signatures
+  qguard scan . https://example.com ssh://example.com -f html -o report.html
+"""
+
+
+def _add_output(p: argparse.ArgumentParser) -> None:
+    p.add_argument("-f", "--format", choices=sorted(FORMATS), help="report format (default: text)")
+    p.add_argument("-o", "--output", metavar="FILE", help="write the report to FILE")
+    p.add_argument("--fail-on", choices=[s.value for s in Severity], metavar="SEVERITY",
+                   help="exit 1 if any finding is at least this severe "
+                        "(critical, high, medium, low, info)")
+    p.add_argument("--min-severity", choices=[s.value for s in Severity], default="info",
+                   metavar="SEVERITY", help="hide findings below this severity")
+    p.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                   help="skip matching paths (repeatable; .qguardignore is also read)")
+    p.add_argument("--include-docs", action="store_true",
+                   help="also scan .md / .rst / .txt files")
+    p.add_argument("--timeout", type=float, default=8.0, help="network timeout in seconds")
+    p.add_argument("-v", "--verbose", action="store_true", help="show inventory findings")
+    p.add_argument("--no-color", action="store_true", help="disable coloured output")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="qguard", description="Quantum-safe scanner and post-quantum wrappers.",
+        epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=f"qguard {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    p = sub.add_parser("scan", help="scan paths, URLs, hosts or tokens (default: .)")
+    p.add_argument("targets", nargs="*", default=["."])
+    _add_output(p)
+
+    p = sub.add_parser("web", help="probe TLS endpoints for post-quantum key exchange")
+    p.add_argument("targets", nargs="+", metavar="HOST[:PORT]")
+    _add_output(p)
+
+    p = sub.add_parser("ssh", help="probe SSH servers' key exchange and host keys")
+    p.add_argument("targets", nargs="+", metavar="HOST[:PORT]")
+    _add_output(p)
+
+    p = sub.add_parser("host", help="audit this machine (VPS): TLS, SSH, VPN, tooling")
+    p.add_argument("--root", default="/", help="filesystem root to audit (default: /)")
+    _add_output(p)
+
+    p = sub.add_parser("sig", help="inspect signatures, certificates and keys")
+    p.add_argument("targets", nargs="+", metavar="FILE")
+    _add_output(p)
+
+    p = sub.add_parser("jwt", help="inspect a JSON Web Token's algorithm")
+    p.add_argument("token")
+    _add_output(p)
+
+    p = sub.add_parser("algs", help="list the algorithm knowledge base, or explain one")
+    p.add_argument("name", nargs="?")
+
+    sub.add_parser("backends", help="show which post-quantum wrapper backends work here")
+    return parser
+
+
+def _emit(result: ScanResult, args: argparse.Namespace) -> int:
+    fmt = args.format
+    if not fmt and args.output:
+        name = args.output.lower()
+        fmt = "cbom" if name.endswith((".cbom.json", ".cdx.json")) else \
+            _EXT_FORMAT.get(os.path.splitext(name)[1])
+    fmt = fmt or "text"
+    minimum = Severity(args.min_severity)
+    if minimum > Severity.INFO and fmt != "text":
+        result.findings = result.filtered(minimum)
+
+    use_color = (not args.no_color and not args.output and sys.stdout.isatty()
+                 and not os.environ.get("NO_COLOR"))
+    text = render(result, fmt, color=use_color, verbose=args.verbose,
+                  min_severity=minimum) if fmt == "text" else render(result, fmt)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        from .report import analyze
+        a = analyze(result)
+        print(f"Wrote {fmt} report to {args.output}  "
+              f"(score {a['score']}/100, grade {a['grade']}, {len(result.findings)} findings)",
+              file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+
+    if args.fail_on:
+        threshold = Severity(args.fail_on)
+        if any(f.severity >= threshold and not f.is_positive for f in result.findings):
+            return 1
+    return 0
+
+
+def _cmd_algs(name: Optional[str]) -> int:
+    if name:
+        alg = lookup(name)
+        if not alg:
+            print(f"Unknown algorithm: {name}", file=sys.stderr)
+            return 2
+        print(f"{alg.name}\n  kind    {alg.kind}\n  status  {alg.status.value}\n  note    {alg.note}")
+        if alg.fix:
+            print(f"  fix     {alg.fix}")
+        for ref in alg.references:
+            print(f"  ref     {ref}")
+        return 0
+    width = max(len(a.name) for a in REGISTRY.values())
+    for alg in sorted(REGISTRY.values(), key=lambda a: (a.status.value, a.name)):
+        print(f"{alg.name:<{width}}  {alg.status.value:<18}  {alg.kind}")
+    return 0
+
+
+def _cmd_backends() -> int:
+    from .wrap import available_backends
+    for name, info in available_backends().items():
+        state = "available" if info.get("available") else "unavailable"
+        print(f"{name}: {state}")
+        for key in ("kems", "signatures"):
+            if info.get(key):
+                print(f"  {key}: {', '.join(info[key])}")
+        for key in ("reason", "note"):
+            if info.get(key):
+                print(f"  {info[key]}")
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 0
+    if args.command == "algs":
+        return _cmd_algs(args.name)
+    if args.command == "backends":
+        return _cmd_backends()
+
+    options = ScanOptions(exclude=args.exclude, include_docs=args.include_docs,
+                          timeout=args.timeout)
+    if args.command == "scan":
+        targets = args.targets
+    elif args.command == "web":
+        targets = [t if "://" in t else f"tls://{t}" for t in args.targets]
+    elif args.command == "ssh":
+        targets = [t if t.startswith("ssh://") else f"ssh://{t}" for t in args.targets]
+    elif args.command == "host":
+        options.host_root = args.root
+        options.check_tools = os.path.abspath(args.root) == os.path.abspath(os.sep)
+        targets = ["local:"]
+    elif args.command == "jwt":
+        targets = [f"jwt:{args.token}"]
+    else:  # sig
+        missing = [t for t in args.targets if not os.path.exists(t)]
+        if missing:
+            print(f"qguard: no such file: {', '.join(missing)}", file=sys.stderr)
+            return 2
+        targets = args.targets
+    return _emit(scan(targets, options), args)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

@@ -1,0 +1,47 @@
+name: Quantum-safe scan
+
+# Run from the Actions tab (works from a phone): pick this workflow, press
+# "Run workflow", and read the report in the run summary.
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Space-separated targets: paths, https://host, ssh://host"
+        required: true
+        default: "."
+      fail_on:
+        description: "Fail the run at this severity (critical, high, medium, low) or leave empty"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install .
+      - name: Scan
+        env:
+          TARGETS: ${{ inputs.targets }}
+          FAIL_ON: ${{ inputs.fail_on }}
+        run: |
+          set -f  # no glob expansion of user-supplied targets
+          # shellcheck disable=SC2086
+          qguard scan $TARGETS -f html -o quantum-report.html || true
+          # shellcheck disable=SC2086
+          qguard scan $TARGETS -f md >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$FAIL_ON" ]; then
+            # shellcheck disable=SC2086
+            qguard scan $TARGETS --fail-on "$FAIL_ON" > /dev/null
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quantum-report
+          path: quantum-report.html
