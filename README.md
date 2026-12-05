@@ -35,7 +35,7 @@ pip install qguard                 # scanner + ML-KEM / ML-DSA wrappers
 pip install "qguard[oqs]"          # + liboqs: HQC, Falcon, SLH-DSA, FrodoKEM, McEliece...
 
 # straight from GitHub (before a PyPI release, or for the latest code)
-pip install "git+https://github.com/700799/bts-qsafe"
+pip install "git+https://github.com/700799/qguard"
 ```
 
 Check it works:
@@ -494,7 +494,7 @@ one that does not answers with a handshake failure. No keys are exchanged.
 ## Development
 
 ```bash
-git clone https://github.com/700799/bts-qsafe && cd bts-qsafe
+git clone https://github.com/700799/qguard && cd qguard
 pip install -e ".[dev]"
 pytest
 ```
@@ -509,7 +509,7 @@ One-time setup (browser only):
    "Add a new pending publisher" choose **GitHub** with:
    - PyPI project name: `qguard`
    - Owner: `700799`
-   - Repository name: `bts-qsafe`
+   - Repository name: `qguard`
    - Workflow name: `publish.yml`
    - Environment name: `pypi`
 2. In the GitHub repository, open **Settings → Environments** and create an

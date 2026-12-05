@@ -14,7 +14,7 @@ from .algorithms import REF_CNSA2, REF_FIPS203, REF_FIPS204, REF_FIPS205, REF_IR
 from .models import Finding, ScanResult, Severity, Status, Usage
 
 TOOL = "qguard"
-URL = "https://github.com/700799/bts-qsafe"
+URL = "https://github.com/700799/qguard"
 
 WEIGHTS = {Severity.CRITICAL: 25, Severity.HIGH: 12, Severity.MEDIUM: 5, Severity.LOW: 1,
            Severity.INFO: 0}
